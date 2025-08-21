@@ -1,0 +1,70 @@
+﻿services:
+  evolution-api:
+    image: evoapicloud/evolution-api:v2.3.1
+    container_name: evolution_api
+    restart: always
+
+    depends_on:
+      db:
+        condition: service_healthy
+
+    ports:
+      - "8080:8080"
+
+    environment:
+      # ---- AUTH ----
+      AUTHENTICATION_API_KEY: "FERNANDA_SUPER_SECRET_KEY_123456"
+
+      # ---- DATABASE (v2 requer Postgres ou MySQL) ----
+      DATABASE_PROVIDER: "postgresql"
+      DATABASE_CONNECTION_URI: "postgresql://evo_user:evo_pass@db:5432/evo_db?schema=public"
+      DATABASE_CONNECTION_CLIENT_NAME: "fernanda_local"
+
+      # ---- Server & CORS ----
+      SERVER_PORT: "8080"
+      SERVER_URL: "http://localhost:8080"
+      CORS_ORIGIN: "*"
+      CORS_METHODS: "GET,POST,PUT,DELETE"
+      CORS_CREDENTIALS: "true"
+
+      # ---- WhatsApp session ----
+      CONFIG_SESSION_PHONE_CLIENT: "WhatsApp"
+      CONFIG_SESSION_PHONE_NAME: "Chrome"
+      QRCODE_LIMIT: "5"
+      DEL_INSTANCE: "false"
+      DEL_TEMP_INSTANCES: "true"
+
+      # ---- Webhook global (ajuste a porta do seu backend se não for 80) ----
+      WEBHOOK_GLOBAL_URL: "http://host.docker.internal:80/webhook"
+      WEBHOOK_GLOBAL_ENABLED: "true"
+      WEBHOOK_GLOBAL_WEBHOOK_BY_EVENTS: "true"
+
+    volumes:
+      - evolution_instances:/evolution/instances
+      - evolution_store:/evolution/store
+
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+  db:
+    image: postgres:15
+    container_name: evo_postgres
+    restart: always
+    environment:
+      POSTGRES_USER: "evo_user"
+      POSTGRES_PASSWORD: "evo_pass"
+      POSTGRES_DB: "evo_db"
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U evo_user -d evo_db"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    volumes:
+      - evo_pgdata:/var/lib/postgresql/data
+
+volumes:
+  evolution_instances: {}
+  evolution_store: {}
+  evo_pgdata: {}

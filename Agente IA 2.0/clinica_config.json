@@ -1,0 +1,27 @@
+{
+  "clinic_name": "Clínica Sorriso & Saúde",
+  "address": "Av. Central, 123 - Setor Sul, Goiânia - GO",
+  "phone_whatsapp": "+55 62 99412-9470",
+  
+  "google_calendar": {
+    "calendars": {
+      "Clínica Geral": "61fe7a80f065442e0438bea8518f2f25b3072ee4752c8d8cabdb9626aa535316@group.calendar.google.com",
+      "Endodontia": "485186f6016cdab9e0ede9e6d2c32ab1db34632d777a142decc570e0bf269159@group.calendar.google.com",
+      "Ortodontia": "fee6ec3b68f81c5f2d502b33fad71c60d2d469d475aff9c681e7c89ceaddefbe@group.calendar.google.com",
+      "Cirurgia": "a5a3c06bbaf8039878e1f0dff642bb1f39062ab023a0312014425eaee429e3a6@group.calendar.google.com",
+      "Estética": "7b6dfc09846ce0c005f6d3505c0701dde5be8a8428a1dceb78323fc07b6bc340@group.calendar.google.com",
+      "Implantodontia": "38f84f1c625b495a15b6ee7e1755c741104265975de28f00851fff80ec1660c6@group.calendar.google.com"
+    },
+    "timezone": "America/Sao_Paulo"
+  },
+  
+  "business_hours": {
+    "monday": {"start": "08:00", "end": "18:00"},
+    "tuesday": {"start": "08:00", "end": "18:00"},
+    "wednesday": {"start": "08:00", "end": "18:00"},
+    "thursday": {"start": "08:00", "end": "18:00"},
+    "friday": {"start": "08:00", "end": "18:00"},
+    "saturday": {"start": "08:00", "end": "12:00"},
+    "sunday": {"closed": true}
+  }
+}
