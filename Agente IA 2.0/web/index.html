@@ -2,7 +2,7 @@
 <html lang="pt-BR">
 <head>
   <meta charset="UTF-8">
-  <title>Fernanda IA • Demo WhatsApp</title>
+  <title>Fernanda IA • Teste Local</title>
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <style>
     body{margin:0;background:#e5ddd5;font-family:Inter,system-ui,Arial}
@@ -24,21 +24,26 @@
     .chips{padding:10px;text-align:center;background:#fafafa}
     .chips button{background:#128c7e;border-radius:14px;padding:7px 12px;font-size:12px;margin:3px}
     .muted{opacity:.75}
+    .error{color:#dc3545}
+    .success{color:#28a745}
   </style>
 </head>
 <body>
-  <div class="status" id="status">🔄 verificando Fernanda…</div>
+  <div class="status" id="status">🔄 Verificando sistema...</div>
 
   <div class="wrap card">
-    <div class="head">💬 Fernanda IA — Assistente da Clínica</div>
+    <div class="head">💬 Fernanda IA — Teste Local</div>
 
     <div class="row">
-      <input id="phone" class="phone" placeholder="DDD+Número (ex: 5562999999999)" value="5562999999999">
-      <input id="token" placeholder="X-Webhook-Token (para demo pode fixar aqui)">
+      <input id="phone" class="phone" placeholder="5562999999999" value="5562999999999">
+      <select id="mode" style="padding:8px;border:1px solid #ddd;border-radius:10px">
+        <option value="test">Modo Teste (API)</option>
+        <option value="webhook">Modo Webhook (Evolution)</option>
+      </select>
     </div>
 
     <div id="msgs" class="msgs">
-      <div class="msg bot">Olá! 😊 Sou a Fernanda. Como posso te ajudar?</div>
+      <div class="msg bot">Olá! 😊 Sou a Fernanda da Clínica Sorriso & Saúde. Como posso ajudar você hoje?</div>
     </div>
 
     <div class="chips">
@@ -49,71 +54,154 @@
     </div>
 
     <div class="bar">
-      <input id="text" class="text" placeholder="Escreva sua mensagem…" onkeypress="if(event.key==='Enter')send()">
+      <input id="text" class="text" placeholder="Digite sua mensagem..." onkeypress="if(event.key==='Enter')send()">
       <button onclick="send()">Enviar</button>
     </div>
   </div>
 
-<script>
-  const WEBHOOK = '/webhook';
+  <script>
+    const statusEl = document.getElementById('status');
+    const phoneEl = document.getElementById('phone');
+    const textEl = document.getElementById('text');
+    const msgsEl = document.getElementById('msgs');
+    const modeEl = document.getElementById('mode');
 
-  // carrega token/phone salvos
-  phone.value = localStorage.getItem('phone') || '5562999999999';
-  token.value = localStorage.getItem('token') || '';
+    // Recuperar configurações salvas
+    phoneEl.value = localStorage.getItem('test_phone') || '5562999999999';
+    modeEl.value = localStorage.getItem('test_mode') || 'test';
 
-  token.addEventListener('input', () => localStorage.setItem('token', token.value));
-  phone.addEventListener('input', () => localStorage.setItem('phone', phone.value));
+    // Salvar configurações
+    phoneEl.addEventListener('input', () => localStorage.setItem('test_phone', phoneEl.value));
+    modeEl.addEventListener('change', () => localStorage.setItem('test_mode', modeEl.value));
 
-  async function ping(){
-    try{
-      const r = await fetch('/status', {headers:{'Accept':'application/json'}});
-      const j = await r.json().catch(()=>({}));
-      statusEl.textContent = j.status ? `✅ ${j.status}` : '⚠️ online, mas sem status';
-      statusEl.style.background = '#d4edda';
-      statusEl.style.color = '#155724';
-    }catch{
-      statusEl.textContent = '❌ não encontrei a Fernanda em localhost';
-      statusEl.style.background = '#f8d7da';
-      statusEl.style.color = '#721c24';
+    // Verificar status do sistema
+    async function checkStatus() {
+      try {
+        const response = await fetch('/api/status');
+        const data = await response.json();
+        
+        if (data.status === 'operational') {
+          statusEl.textContent = '✅ Sistema Operacional';
+          statusEl.className = 'status success';
+          
+          // Mostrar avisos importantes
+          if (data.ai_status !== 'active') {
+            statusEl.textContent += ' ⚠️ (IA sem API Key)';
+          }
+          if (data.run_mode === 'dev') {
+            statusEl.textContent += ' 🔧 (Modo DEV)';
+          }
+        } else {
+          statusEl.textContent = '⚠️ Sistema com problemas';
+          statusEl.className = 'status error';
+        }
+      } catch (error) {
+        statusEl.textContent = '❌ Backend offline';
+        statusEl.className = 'status error';
+      }
     }
-  }
-  ping(); setInterval(ping, 10000);
+    
+    checkStatus();
+    setInterval(checkStatus, 10000);
 
-    function add(text, who){ const d=document.createElement('div'); d.className='msg '+who; d.textContent=text; msgs.appendChild(d); msgs.scrollTop=msgs.scrollHeight; return d }
-    function addMe(t){ return add(t,'me') }
-    function addBot(t){ return add(t,'bot') }
-    function quick(t){ document.getElementById('text').value=t; send() }
+    // Adicionar mensagem na tela
+    function addMessage(text, isBot = false) {
+      const msg = document.createElement('div');
+      msg.className = 'msg ' + (isBot ? 'bot' : 'me');
+      msg.textContent = text;
+      msgsEl.appendChild(msg);
+      msgsEl.scrollTop = msgsEl.scrollHeight;
+      return msg;
+    }
 
-    async function send(){
-      const phone = document.getElementById('phone').value.trim()
-      const token = document.getElementById('token').value.trim()
-      const text  = document.getElementById('text').value.trim()
-      if(!text) return
-      addMe(text)
-      document.getElementById('text').value=''
+    // Atalhos rápidos
+    function quick(text) {
+      textEl.value = text;
+      send();
+    }
 
-      const typing = addBot('Fernanda está digitando… ⌛'); typing.classList.add('muted')
-
-      try{
-        const r = await fetch(WEBHOOK, {
-          method:'POST',
-          headers:{
-            'Content-Type':'application/json; charset=utf-8',
-            ...(token ? {'X-Webhook-Token': token} : {})
-          },
-          body: JSON.stringify({ from: phone || '555555555555', text })
-        })
-
-        const res = await r.json().catch(()=>({}))
-        typing.remove()
-
-        // suporta os dois formatos que seu backend já retornou
-        const reply = res.reply_text || res.response || (res.result && (res.result.response || res.result.reply || res.result)) || JSON.stringify(res)
-        addBot(String(reply || 'Mensagem processada.'))
-      }catch(e){
-        typing.remove()
-        addBot('❌ Erro de conexão com o webhook. Confira se os containers estão ativos.')
-        console.error(e)
+    // Enviar mensagem
+    async function send() {
+      const phone = phoneEl.value.trim();
+      const text = textEl.value.trim();
+      const mode = modeEl.value;
+      
+      if (!text) return;
+      
+      // Adicionar mensagem do usuário
+      addMessage(text);
+      textEl.value = '';
+      
+      // Indicador de digitação
+      const typing = addMessage('Fernanda está digitando...', true);
+      typing.classList.add('muted');
+      
+      try {
+        let response;
+        
+        if (mode === 'test') {
+          // MODO TESTE: Usar endpoint direto da API
+          response = await fetch('/api/test/message', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json'
+            },
+            body: JSON.stringify({
+              phone: phone,
+              message: text
+            })
+          });
+        } else {
+          // MODO WEBHOOK: Simular formato Evolution API
+          response = await fetch('/webhook', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json'
+            },
+            body: JSON.stringify({
+              event: 'messages.upsert',
+              instance: 'test',
+              data: {
+                message: {
+                  key: {
+                    remoteJid: phone + '@s.whatsapp.net',
+                    fromMe: false
+                  },
+                  message: {
+                    conversation: text
+                  }
+                }
+              }
+            })
+          });
+        }
+        
+        const data = await response.json();
+        typing.remove();
+        
+        // Extrair resposta baseado no modo
+        let botResponse;
+        if (mode === 'test') {
+          botResponse = data.response || 'Sem resposta';
+        } else {
+          // No modo webhook, a resposta não retorna diretamente
+          botResponse = '✅ Mensagem processada! (Em produção, a resposta iria pelo WhatsApp)';
+        }
+        
+        addMessage(botResponse, true);
+        
+        // Mostrar debug info se houver
+        if (data.action) {
+          console.log('Ação detectada:', data.action);
+        }
+        if (data.context) {
+          console.log('Contexto:', data.context);
+        }
+        
+      } catch (error) {
+        typing.remove();
+        addMessage('❌ Erro: ' + error.message, true);
+        console.error('Erro completo:', error);
       }
     }
   </script>

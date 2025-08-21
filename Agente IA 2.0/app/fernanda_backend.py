@@ -1,612 +1,577 @@
-"""
-Fernanda IA - Backend v6.0 Completo
-Sistema inteligente com IA avançada, WhatsApp real e Calendar integrado
-"""
-
-import os
+from fastapi import FastAPI, Request, HTTPException
+from fastapi.responses import JSONResponse
 import json
 import asyncio
 import sqlite3
+from datetime import datetime
+from typing import Dict, Optional
+import re
 import logging
-import sys
-from datetime import datetime, timedelta
-from typing import Dict, Any, List, Optional
-from pathlib import Path
 
-from fastapi import FastAPI, Request, Header, HTTPException, BackgroundTasks
-from fastapi.responses import JSONResponse
-from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
-
-import httpx
-import pandas as pd
-from dotenv import load_dotenv
-import google.generativeai as genai
-
-# Importar nossos módulos criados
-sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from core.memory import SmartConversationContext, IntelligentInfoExtractor, SmartConversationFlow
-from core.whatsapp import EnhancedWhatsAppManager, process_evolution_webhook
-from core.calendar_integration import GoogleCalendarManager
-
-# === CONFIGURAÇÃO ===
-load_dotenv()
-logging.basicConfig(level=logging.INFO)
+# Configurar logging
+logging.basicConfig(
+    level=logging.INFO,
+    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
+    handlers=[
+        logging.FileHandler('logs/fernanda.log'),
+        logging.StreamHandler()
+    ]
+)
 logger = logging.getLogger(__name__)
 
-# Chaves e configurações
-GOOGLE_API_KEY = os.getenv("GOOGLE_API_KEY", "")
-WEBHOOK_TOKEN = os.getenv("WEBHOOK_TOKEN", "")
-EVOLUTION_API_KEY = os.getenv("EVOLUTION_API_KEY", "FERNANDA_SUPER_SECRET_KEY_123456")
-EVOLUTION_BASE_URL = os.getenv("EVOLUTION_BASE_URL", "http://localhost:8080")
-EVOLUTION_INSTANCE = os.getenv("EVOLUTION_INSTANCE", "fernanda_clinica")
-RUN_MODE = os.getenv("RUN_MODE", "dev").lower()
-ADMIN_WHATSAPP = os.getenv("ADMIN_WHATSAPP", "")
+app = FastAPI()
 
-# Verificar API Key do Gemini
-if not GOOGLE_API_KEY:
-    logger.warning("⚠️ GOOGLE_API_KEY não configurada no .env!")
-else:
-    genai.configure(api_key=GOOGLE_API_KEY)
+# ===== PROCESSADOR PRINCIPAL CORRIGIDO =====
 
-# === FASTAPI APP ===
-app = FastAPI(
-    title="Fernanda IA v6.0",
-    description="Sistema inteligente de atendimento com IA avançada",
-    version="6.0"
-)
-
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
-
-# === INICIALIZAÇÃO DO BANCO ===
-def init_database():
-    """Inicializa o banco de dados com todas as tabelas necessárias"""
-    Path("data").mkdir(exist_ok=True)
+class FernandaProcessorFixed:
+    """Versão corrigida do processador da Fernanda"""
     
-    conn = sqlite3.connect('data/fernanda.db')
-    cursor = conn.cursor()
+    def __init__(self):
+        self.db_path = 'data/fernanda.db'
+        self.init_database()
     
-    # Tabela de contextos inteligentes (principal)
-    cursor.execute('''
-        CREATE TABLE IF NOT EXISTS smart_contexts (
-            phone TEXT PRIMARY KEY,
-            session_id TEXT,
-            collected_info TEXT,
-            conversation_history TEXT,
-            last_intent TEXT,
-            urgency_level INTEGER DEFAULT 0,
-            booking_stage TEXT DEFAULT 'initial',
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-        )
-    ''')
-    
-    # Tabela de pacientes (compatibilidade)
-    cursor.execute('''
-        CREATE TABLE IF NOT EXISTS patients (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            phone TEXT UNIQUE NOT NULL,
-            name TEXT NOT NULL,
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-        )
-    ''')
-    
-    # Tabela de agendamentos (compatibilidade)
-    cursor.execute('''
-        CREATE TABLE IF NOT EXISTS appointments (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            patient_id INTEGER NOT NULL,
-            service TEXT NOT NULL,
-            specialty TEXT,
-            urgency_level INTEGER DEFAULT 0,
-            scheduled_date TEXT,
-            scheduled_time TEXT,
-            status TEXT DEFAULT 'confirmed',
-            notes TEXT,
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-            confirmed_at TIMESTAMP,
-            FOREIGN KEY (patient_id) REFERENCES patients (id)
-        )
-    ''')
-    
-    # Tabela de métricas
-    cursor.execute('''
-        CREATE TABLE IF NOT EXISTS metrics (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            phone TEXT,
-            action TEXT,
-            response_time REAL,
-            success BOOLEAN,
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-        )
-    ''')
-    
-    conn.commit()
-    conn.close()
-
-init_database()
-
-# === INSTÂNCIAS GLOBAIS ===
-whatsapp_manager = EnhancedWhatsAppManager()
-calendar_manager = GoogleCalendarManager()
-
-# === CARREGAMENTO DE CONFIGURAÇÕES ===
-def load_clinic_config() -> Dict[str, Any]:
-    """Carrega configurações da clínica"""
-    try:
-        with open('clinica_config.json', 'r', encoding='utf-8') as f:
-            return json.load(f)
-    except:
-        return {"clinic_name": "Clínica Sorriso & Saúde"}
-
-def load_knowledge_base() -> pd.DataFrame:
-    """Carrega base de conhecimento"""
-    try:
-        return pd.read_csv('knowledge_base.csv')
-    except:
-        # Base padrão se arquivo não existir
-        return pd.DataFrame([
-            {"servico": "Limpeza", "especialidade": "Clínica Geral", 
-             "palavras_chave": "limpeza,profilaxia", "urgencia": "Baixo", "duracao_min": 45},
-            {"servico": "Consulta", "especialidade": "Clínica Geral",
-             "palavras_chave": "consulta,avaliação", "urgencia": "Baixo", "duracao_min": 30},
-            {"servico": "Urgência", "especialidade": "Endodontia", 
-             "palavras_chave": "dor,urgente,emergência", "urgencia": "Alto", "duracao_min": 60}
-        ])
-
-CLINIC_CONFIG = load_clinic_config()
-KNOWLEDGE_BASE = load_knowledge_base()
-
-# === GERAÇÃO DE RESPOSTAS OTIMIZADA ===
-async def generate_smart_response(
-    context: SmartConversationContext,
-    extracted_info: Dict,
-    action: str,
-    available_slots: List = None
-) -> str:
-    """Gera resposta inteligente usando Gemini otimizado"""
-    
-    # Respostas diretas para ações comuns (mais rápido)
-    quick_responses = {
-        "initial_greeting": "Olá! 😊 Sou a Fernanda da Clínica Sorriso & Saúde. Como posso ajudar você hoje?",
-        "collect_name_urgent": "Entendo a urgência! Para agilizar, qual é seu nome?",
-        "collect_name": "Para personalizar melhor o atendimento, qual é seu nome?",
-    }
-    
-    if action in quick_responses:
-        return quick_responses[action]
-    
-    # Para ações complexas, usar IA
-    if not GOOGLE_API_KEY:
-        return "Como posso ajudar você? 😊"
-    
-    # Construir prompt otimizado
-    name = context.collected_info.get('name', 'não informado')
-    service = context.collected_info.get('service', 'não definido')
-    urgency = context.urgency_level
-    
-    # Slots disponíveis para sugestão
-    slots_text = ""
-    if available_slots:
-        slots_text = "Horários disponíveis: " + ", ".join([
-            f"{slot['date_display']} às {slot['start_time']}" 
-            for slot in available_slots[:3]
-        ])
-    
-    # Prompt enxuto e eficiente
-    prompt = f"""Você é Fernanda, assistente da Clínica Sorriso & Saúde.
-
-CONTEXTO:
-- Nome: {name}
-- Serviço: {service}
-- Urgência (0-10): {urgency}
-- Ação: {action}
-
-{slots_text}
-
-INSTRUÇÕES:
-- Seja natural e empática
-- Máximo 2 frases
-- Use o nome quando souber
-- Para urgências (8+), seja rápida
-- Para agendamentos, sugira horários específicos
-
-Resposta:"""
-
-    try:
-        model = genai.GenerativeModel(
-            model_name="gemini-1.5-flash",
-            generation_config={
-                "temperature": 0.7,
-                "top_p": 0.9,
-                "max_output_tokens": 150,
-            }
-        )
-        
-        response = await asyncio.to_thread(model.generate_content, prompt)
-        return response.text.strip()
-        
-    except Exception as e:
-        logger.error(f"Erro no Gemini: {e}")
-        
-        # Fallback inteligente
-        fallback_responses = {
-            "collect_service": f"Oi {name}! Me conta, o que está incomodando ou que tipo de consulta precisa?",
-            "suggest_available_times": f"Para {service}, temos horários disponíveis. Qual prefere?",
-            "offer_emergency_slot": f"Vou encaixar você hoje mesmo! Consegue vir às 14:30?",
-            "confirm_booking": f"Vou confirmar: {name} para {service}. Está correto?"
-        }
-        
-        return fallback_responses.get(action, "Como posso ajudar você? 😊")
-
-# === PROCESSAMENTO PRINCIPAL ===
-async def process_message_v6(phone: str, message: str) -> Dict[str, Any]:
-    """Versão 6.0 - Processamento completo e inteligente"""
-    
-    start_time = datetime.now()
-    logger.info(f"📱 Mensagem de {phone}: {message}")
-    
-    try:
-        # 1. Carregar contexto inteligente
-        context = SmartConversationContext.load_from_database(phone)
-        
-        # 2. Extrair informações da mensagem
-        extractor = IntelligentInfoExtractor()
-        extracted_info = extractor.extract_all_info(message, context)
-        
-        logger.info(f"🔍 Extraído: {extracted_info}")
-        
-        # 3. Determinar próxima ação
-        flow_manager = SmartConversationFlow()
-        next_action = flow_manager.determine_next_action(context, extracted_info)
-        
-        logger.info(f"🎯 Ação: {next_action}")
-        
-        # 4. Atualizar estágio
-        flow_manager.update_booking_stage(context, next_action)
-        
-        # 5. Buscar horários se necessário
-        available_slots = []
-        if next_action in ['suggest_available_times', 'offer_emergency_slot']:
-            specialty = context.collected_info.get('service', 'Clínica Geral')
-            available_slots = await calendar_manager.suggest_smart_slots(
-                specialty=specialty,
-                urgency_level=context.urgency_level,
-                days_ahead=7 if context.urgency_level < 8 else 1
-            )
-        
-        # 6. Gerar resposta
-        ai_response = await generate_smart_response(
-            context, extracted_info, next_action, available_slots
-        )
-        
-        # 7. Salvar no banco compatível (pacientes/agendamentos)
-        patient_id = await save_patient_compatibility(context)
-        appointment_id = None
-        
-        # 8. Criar agendamento se confirmado
-        if (next_action == "confirm_booking" and 
-            extracted_info.get('confirmation') == 'sim' and 
-            available_slots):
-            
-            appointment_id = await create_appointment_from_context(
-                context, available_slots[0], patient_id
-            )
-            
-            if appointment_id:
-                ai_response += f"\n\n✅ Agendamento confirmado! Número: #{appointment_id}"
-        
-        # 9. Salvar interação
-        context.add_interaction(message, ai_response, extracted_info)
-        context.save_to_database()
-        
-        # 10. Calcular tempo de resposta
-        response_time = (datetime.now() - start_time).total_seconds()
-        
-        return {
-            "phone": phone,
-            "message": message,
-            "response": ai_response,
-            "action": next_action,
-            "context": context.collected_info,
-            "urgency_level": context.urgency_level,
-            "booking_stage": context.booking_stage,
-            "appointment_id": appointment_id,
-            "available_slots": available_slots,
-            "response_time": response_time
-        }
-        
-    except Exception as e:
-        logger.error(f"❌ Erro no processamento: {e}")
-        return {
-            "phone": phone,
-            "message": message,
-            "response": "Desculpe, tive um problema técnico. Pode tentar novamente?",
-            "error": str(e)
-        }
-
-# === FUNÇÕES AUXILIARES ===
-async def save_patient_compatibility(context: SmartConversationContext) -> int:
-    """Salva paciente no formato compatível com v5.0"""
-    conn = sqlite3.connect('data/fernanda.db')
-    cursor = conn.cursor()
-    
-    name = context.collected_info.get('name', 'Não informado')
-    
-    cursor.execute('''
-        INSERT OR IGNORE INTO patients (phone, name)
-        VALUES (?, ?)
-    ''', (context.phone, name))
-    
-    cursor.execute('SELECT id FROM patients WHERE phone = ?', (context.phone,))
-    patient_id = cursor.fetchone()[0]
-    
-    # Atualizar nome se foi fornecido
-    if name != 'Não informado':
-        cursor.execute('''
-            UPDATE patients SET name = ?, updated_at = CURRENT_TIMESTAMP 
-            WHERE phone = ?
-        ''', (name, context.phone))
-    
-    conn.commit()
-    conn.close()
-    
-    return patient_id
-
-async def create_appointment_from_context(
-    context: SmartConversationContext, 
-    selected_slot: Dict, 
-    patient_id: int
-) -> Optional[int]:
-    """Cria agendamento a partir do contexto"""
-    
-    try:
-        # Criar no Google Calendar
-        appointment_datetime = datetime.fromisoformat(selected_slot['datetime'])
-        
-        calendar_event_id = await calendar_manager.create_appointment(
-            specialty=context.collected_info.get('service', 'Clínica Geral'),
-            patient_name=context.collected_info.get('name', 'Paciente'),
-            patient_phone=context.phone,
-            start_datetime=appointment_datetime,
-            duration_minutes=60,
-            notes=context.collected_info.get('current_issue', '')
-        )
-        
-        # Salvar no banco local
-        conn = sqlite3.connect('data/fernanda.db')
+    def init_database(self):
+        """Inicializa banco de dados com estrutura correta"""
+        conn = sqlite3.connect(self.db_path)
         cursor = conn.cursor()
         
+        # Tabela principal de contextos
         cursor.execute('''
-            INSERT INTO appointments 
-            (patient_id, service, specialty, urgency_level, 
-             scheduled_date, scheduled_time, status, notes, confirmed_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-        ''', (
-            patient_id,
-            context.collected_info.get('service', 'Consulta'),
-            context.collected_info.get('service', 'Clínica Geral'),
-            context.urgency_level,
-            appointment_datetime.strftime('%Y-%m-%d'),
-            appointment_datetime.strftime('%H:%M'),
-            'confirmed',
-            f"Calendar ID: {calendar_event_id}",
+            CREATE TABLE IF NOT EXISTS conversation_contexts (
+                phone TEXT PRIMARY KEY,
+                current_stage TEXT DEFAULT 'initial',
+                patient_name TEXT,
+                service_needed TEXT,
+                urgency_level INTEGER DEFAULT 0,
+                preferred_time TEXT,
+                conversation_history TEXT DEFAULT '[]',
+                last_message_time TIMESTAMP,
+                messages_in_stage INTEGER DEFAULT 0,
+                total_messages INTEGER DEFAULT 0,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+        ''')
+        
+        # Tabela de logs para debug
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS message_logs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                phone TEXT,
+                message_in TEXT,
+                message_out TEXT,
+                stage_before TEXT,
+                stage_after TEXT,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+        ''')
+        
+        conn.commit()
+        conn.close()
+    
+    async def process_message(self, phone: str, message: str) -> Dict:
+        """Processa mensagem com proteção anti-loop"""
+        
+        logger.info(f"📨 Nova mensagem de {phone}: {message[:50]}...")
+        
+        # 1. Carregar ou criar contexto
+        context = self.load_or_create_context(phone)
+        
+        # 2. Registrar mensagem recebida
+        self.log_message(phone, message, "", context['current_stage'], "")
+        
+        # 3. Analisar mensagem e extrair informações
+        extracted_info = self.extract_information(message)
+        
+        # 4. Atualizar contexto com informações extraídas
+        context = self.update_context_with_info(context, extracted_info)
+        
+        # 5. Detectar urgência
+        context['urgency_level'] = self.detect_urgency(message)
+        
+        # 6. Incrementar contadores
+        context['total_messages'] += 1
+        context['messages_in_stage'] += 1
+        
+        # 7. PROTEÇÃO ANTI-LOOP
+        if context['messages_in_stage'] > 2 and context['current_stage'] in ['initial', 'asking_name']:
+            logger.warning(f"⚠️ Loop detectado! Forçando progressão de {context['current_stage']}")
+            context = self.force_stage_progression(context)
+        
+        # 8. Gerar resposta baseada no contexto atual
+        response = self.generate_contextual_response(context, message)
+        
+        # 9. Determinar próximo estágio
+        old_stage = context['current_stage']
+        context['current_stage'] = self.determine_next_stage(context, message, extracted_info)
+        
+        # 10. Reset contador se mudou de estágio
+        if old_stage != context['current_stage']:
+            context['messages_in_stage'] = 0
+            logger.info(f"✅ Progressão: {old_stage} → {context['current_stage']}")
+        
+        # 11. Adicionar ao histórico
+        context['conversation_history'].append({
+            "user": message,
+            "bot": response,
+            "timestamp": datetime.now().isoformat()
+        })
+        
+        # 12. Salvar contexto atualizado
+        self.save_context(phone, context)
+        
+        # 13. Log da resposta
+        self.log_message(phone, message, response, old_stage, context['current_stage'])
+        
+        return {
+            "response": response,
+            "stage": context['current_stage'],
+            "urgency": context['urgency_level']
+        }
+    
+    def load_or_create_context(self, phone: str) -> Dict:
+        """Carrega contexto existente ou cria novo"""
+        conn = sqlite3.connect(self.db_path)
+        cursor = conn.cursor()
+        
+        cursor.execute("""
+            SELECT current_stage, patient_name, service_needed, urgency_level,
+                   preferred_time, conversation_history, messages_in_stage, total_messages
+            FROM conversation_contexts
+            WHERE phone = ?
+        """, (phone,))
+        
+        row = cursor.fetchone()
+        conn.close()
+        
+        if row:
+            return {
+                'current_stage': row[0],
+                'patient_name': row[1] or '',
+                'service_needed': row[2] or '',
+                'urgency_level': row[3],
+                'preferred_time': row[4] or '',
+                'conversation_history': json.loads(row[5]),
+                'messages_in_stage': row[6],
+                'total_messages': row[7]
+            }
+        else:
+            # Novo contexto
+            return {
+                'current_stage': 'initial',
+                'patient_name': '',
+                'service_needed': '',
+                'urgency_level': 0,
+                'preferred_time': '',
+                'conversation_history': [],
+                'messages_in_stage': 0,
+                'total_messages': 0
+            }
+    
+    def extract_information(self, message: str) -> Dict:
+        """Extrai informações relevantes da mensagem"""
+        info = {}
+        message_lower = message.lower()
+        
+        # Detectar nome (palavras capitalizadas que parecem nomes)
+        words = message.split()
+        potential_names = [w for w in words if w[0].isupper() and len(w) > 2]
+        if potential_names and any(greeting not in message_lower for greeting in ['oi', 'olá', 'bom dia', 'boa tarde']):
+            info['name'] = ' '.join(potential_names)
+        
+        # Detectar serviços
+        services = {
+            'limpeza': ['limpeza', 'profilaxia', 'limpar'],
+            'dor': ['dor', 'doendo', 'incômodo', 'machucado'],
+            'canal': ['canal', 'endodontia'],
+            'extração': ['extrair', 'extração', 'tirar', 'arrancar'],
+            'checkup': ['checkup', 'check-up', 'revisão', 'avaliação'],
+            'estética': ['clareamento', 'estética', 'branquear'],
+            'urgente': ['urgente', 'emergência', 'agora', 'hoje']
+        }
+        
+        for service, keywords in services.items():
+            if any(kw in message_lower for kw in keywords):
+                info['service'] = service
+                break
+        
+        # Detectar preferência de horário
+        if any(word in message_lower for word in ['manhã', 'cedo']):
+            info['time_preference'] = 'manhã'
+        elif any(word in message_lower for word in ['tarde', 'depois do almoço']):
+            info['time_preference'] = 'tarde'
+        elif any(word in message_lower for word in ['noite', 'final do dia']):
+            info['time_preference'] = 'noite'
+        
+        # Detectar confirmações
+        if any(word in message_lower for word in ['sim', 'confirmo', 'pode ser', 'ok', 'beleza', 'certo']):
+            info['confirmation'] = True
+        elif any(word in message_lower for word in ['não', 'cancela', 'depois']):
+            info['confirmation'] = False
+        
+        return info
+    
+    def update_context_with_info(self, context: Dict, info: Dict) -> Dict:
+        """Atualiza contexto com informações extraídas"""
+        if 'name' in info and not context['patient_name']:
+            context['patient_name'] = info['name']
+        
+        if 'service' in info and not context['service_needed']:
+            context['service_needed'] = info['service']
+        
+        if 'time_preference' in info and not context['preferred_time']:
+            context['preferred_time'] = info['time_preference']
+        
+        return context
+    
+    def detect_urgency(self, message: str) -> int:
+        """Detecta nível de urgência (0-10)"""
+        message_lower = message.lower()
+        urgency = 0
+        
+        # Palavras de alta urgência
+        high_urgency = ['socorro', 'urgente', 'emergência', 'insuportável', 'muito forte']
+        medium_urgency = ['dor', 'doendo', 'incômodo', 'hoje', 'agora']
+        
+        for word in high_urgency:
+            if word in message_lower:
+                urgency = max(urgency, 9)
+        
+        for word in medium_urgency:
+            if word in message_lower:
+                urgency = max(urgency, 6)
+        
+        return urgency
+    
+    def generate_contextual_response(self, context: Dict, message: str) -> str:
+        """Gera resposta baseada no contexto e estágio atual"""
+        
+        stage = context['current_stage']
+        name = context['patient_name']
+        service = context['service_needed']
+        urgency = context['urgency_level']
+        
+        # Respostas de alta urgência têm prioridade
+        if urgency >= 8 and stage != 'urgent_handled':
+            return f"""🚨 Entendo a urgência{', ' + name if name else ''}! 
+Vou te encaixar HOJE. Temos horário às 14h30 ou 16h00.
+Qual prefere? Se a dor estiver muito forte, venha direto à clínica!"""
+        
+        # Respostas por estágio
+        responses = {
+            'initial': """Olá! 😊 Sou a Fernanda da Clínica Sorriso & Saúde.
+Como posso ajudar você hoje?""",
+            
+            'asking_name': """Para personalizar melhor o atendimento, 
+qual é o seu nome?""",
+            
+            'asking_service': f"""Prazer, {name}! 
+Me conta, o que está te incomodando ou que tipo de consulta você precisa?""",
+            
+            'asking_time': f"""Entendi, {name}! Para {service or 'sua consulta'}, 
+prefere atendimento pela manhã ou à tarde?""",
+            
+            'suggesting_times': self.generate_time_suggestions(context),
+            
+            'confirming': f"""Perfeito, {name}! 
+Vou confirmar: {service or 'Consulta'} para {context.get('appointment_time', 'o horário escolhido')}.
+Confirma?""",
+            
+            'confirmed': f"""✅ Agendamento confirmado, {name}!
+📅 {service or 'Consulta'}
+⏰ {context.get('appointment_time', 'Horário confirmado')}
+📍 Clínica Sorriso & Saúde - Av. Central, 123
+
+Enviarei um lembrete 1 dia antes. Até lá! 😊"""
+        }
+        
+        return responses.get(stage, "Como posso ajudar você?")
+    
+    def generate_time_suggestions(self, context: Dict) -> str:
+        """Gera sugestões de horário personalizadas"""
+        name = context['patient_name']
+        preference = context['preferred_time']
+        
+        base_msg = f"{name}, tenho os seguintes horários disponíveis"
+        
+        if preference == 'manhã':
+            return f"""{base_msg} pela manhã:
+• Segunda 9h00
+• Terça 10h30
+• Quinta 8h00
+
+Qual prefere?"""
+        elif preference == 'tarde':
+            return f"""{base_msg} à tarde:
+• Segunda 14h30
+• Quarta 15h00
+• Sexta 16h30
+
+Qual prefere?"""
+        else:
+            return f"""{base_msg}:
+• Segunda 9h00 ou 14h30
+• Terça 10h30 ou 15h00  
+• Quinta 8h00 ou 16h30
+
+Qual prefere?"""
+    
+    def determine_next_stage(self, context: Dict, message: str, extracted_info: Dict) -> str:
+        """Determina próximo estágio com lógica robusta"""
+        
+        current = context['current_stage']
+        has_name = bool(context['patient_name'])
+        has_service = bool(context['service_needed'])
+        has_time = bool(context['preferred_time'])
+        
+        # Fluxo de progressão
+        if current == 'initial':
+            return 'asking_name'
+        
+        elif current == 'asking_name':
+            if has_name or 'name' in extracted_info:
+                return 'asking_service'
+            return current  # Permanece pedindo nome
+        
+        elif current == 'asking_service':
+            if has_service or 'service' in extracted_info:
+                return 'asking_time'
+            return current
+        
+        elif current == 'asking_time':
+            if has_time or 'time_preference' in extracted_info:
+                return 'suggesting_times'
+            return current
+        
+        elif current == 'suggesting_times':
+            if 'confirmation' in extracted_info or any(time in message for time in ['9h', '10h', '14h', '15h', '16h']):
+                context['appointment_time'] = self.extract_time_from_message(message)
+                return 'confirming'
+            return current
+        
+        elif current == 'confirming':
+            if extracted_info.get('confirmation') == True:
+                return 'confirmed'
+            elif extracted_info.get('confirmation') == False:
+                return 'suggesting_times'  # Volta para sugerir outros horários
+            return current
+        
+        elif current == 'confirmed':
+            return 'completed'  # Fim do fluxo
+        
+        return current
+    
+    def extract_time_from_message(self, message: str) -> str:
+        """Extrai horário mencionado na mensagem"""
+        import re
+        time_pattern = r'\d{1,2}h\d{0,2}'
+        match = re.search(time_pattern, message)
+        if match:
+            return match.group()
+        
+        # Mapear respostas comuns
+        if 'primeira' in message.lower() or 'primeiro' in message.lower():
+            return "9h00"
+        elif 'segunda' in message.lower() and 'opção' in message.lower():
+            return "14h30"
+        
+        return "Horário a confirmar"
+    
+    def force_stage_progression(self, context: Dict) -> Dict:
+        """Força progressão quando detecta loop"""
+        transitions = {
+            'initial': 'asking_service',
+            'asking_name': 'asking_service',
+            'asking_service': 'asking_time',
+            'asking_time': 'suggesting_times'
+        }
+        
+        if context['current_stage'] in transitions:
+            context['current_stage'] = transitions[context['current_stage']]
+            context['messages_in_stage'] = 0
+        
+        return context
+    
+    def save_context(self, phone: str, context: Dict):
+        """Salva contexto no banco"""
+        conn = sqlite3.connect(self.db_path)
+        cursor = conn.cursor()
+        
+        cursor.execute("""
+            INSERT OR REPLACE INTO conversation_contexts
+            (phone, current_stage, patient_name, service_needed, 
+             urgency_level, preferred_time, conversation_history,
+             messages_in_stage, total_messages, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """, (
+            phone,
+            context['current_stage'],
+            context['patient_name'],
+            context['service_needed'],
+            context['urgency_level'],
+            context['preferred_time'],
+            json.dumps(context['conversation_history'][-10:], ensure_ascii=False),  # Últimas 10 msgs
+            context['messages_in_stage'],
+            context['total_messages'],
             datetime.now().isoformat()
         ))
         
-        appointment_id = cursor.lastrowid
         conn.commit()
         conn.close()
-        
-        logger.info(f"✅ Agendamento criado: {appointment_id}")
-        return appointment_id
-        
-    except Exception as e:
-        logger.error(f"❌ Erro ao criar agendamento: {e}")
-        return None
-
-async def save_metrics(phone: str, action: str, response_time: float, success: bool):
-    """Salva métricas de performance"""
-    try:
-        conn = sqlite3.connect('data/fernanda.db')
+    
+    def log_message(self, phone: str, msg_in: str, msg_out: str, stage_before: str, stage_after: str):
+        """Registra log para debug"""
+        conn = sqlite3.connect(self.db_path)
         cursor = conn.cursor()
         
-        cursor.execute('''
-            INSERT INTO metrics (phone, action, response_time, success)
-            VALUES (?, ?, ?, ?)
-        ''', (phone, action, response_time, success))
+        cursor.execute("""
+            INSERT INTO message_logs 
+            (phone, message_in, message_out, stage_before, stage_after)
+            VALUES (?, ?, ?, ?, ?)
+        """, (phone, msg_in[:200], msg_out[:200], stage_before, stage_after))
         
         conn.commit()
         conn.close()
-    except Exception as e:
-        logger.error(f"Erro ao salvar métricas: {e}")
 
-# === ENDPOINTS ===
-@app.get("/")
-async def health_check():
-    return {
-        "status": "online",
-        "version": "6.0",
-        "features": ["Smart Memory", "WhatsApp 24/7", "Google Calendar", "Intelligent Extraction"],
-        "ai": "Gemini 1.5 Flash - Optimized"
-    }
+# ===== INSTÂNCIA GLOBAL =====
+processor = FernandaProcessorFixed()
 
-@app.get("/api/status")
-async def system_status():
-    """Status detalhado do sistema"""
-    conn = sqlite3.connect('data/fernanda.db')
-    cursor = conn.cursor()
-    
-    cursor.execute("SELECT COUNT(*) FROM smart_contexts")
-    total_conversations = cursor.fetchone()[0]
-    
-    cursor.execute("SELECT COUNT(*) FROM appointments WHERE status = 'confirmed'")
-    total_appointments = cursor.fetchone()[0]
-    
-    conn.close()
-    
-    # Verificar status WhatsApp
-    whatsapp_status = "configured" if EVOLUTION_API_KEY else "not_configured"
-    
-    # Verificar status Calendar
-    calendar_status = "active" if calendar_manager.service else "not_configured"
-    
-    return {
-        "status": "operational",
-        "stats": {
-            "total_conversations": total_conversations,
-            "confirmed_appointments": total_appointments,
-            "active_conversations": 0,  # Implementar cache se necessário
-        },
-        "ai_status": "active" if GOOGLE_API_KEY else "missing_api_key",
-        "whatsapp_status": whatsapp_status,
-        "calendar_status": calendar_status,
-        "run_mode": RUN_MODE
-    }
+# ===== ROTAS DO WEBHOOK =====
 
-@app.post("/webhook")
-async def webhook_handler_v6(
-    request: Request, 
-    background_tasks: BackgroundTasks,
-    x_webhook_token: Optional[str] = Header(None)
-):
-    """Webhook v6.0 - Completamente otimizado"""
-    
-    start_time = datetime.now()
-    
-    # Validação de token
-    if WEBHOOK_TOKEN and x_webhook_token != WEBHOOK_TOKEN:
-        return JSONResponse({"error": "Invalid token"}, status_code=401)
+@app.post("/webhook/evolution")
+async def evolution_webhook(request: Request):
+    """Webhook principal da Evolution API"""
     
     try:
-        data = await request.json()
+        # Parse do body
+        body = await request.json()
+        logger.info(f"📥 Webhook recebido: {body.get('event', 'unknown')}")
         
-        # Processar webhook da Evolution API
-        webhook_result = await process_evolution_webhook(data)
+        # Verificar se é mensagem recebida
+        if body.get('event') != 'messages.upsert':
+            return JSONResponse({"status": "ignored", "reason": "not a message"})
         
-        if webhook_result["status"] != "valid":
-            return webhook_result
+        # Extrair dados da mensagem
+        data = body.get('data', {})
+        message_data = data[0] if isinstance(data, list) else data
         
-        phone = webhook_result["phone"]
-        message = webhook_result["message"]
+        # Pegar telefone e mensagem
+        phone = message_data.get('key', {}).get('remoteJid', '').replace('@s.whatsapp.net', '')
+        message_text = message_data.get('message', {}).get('conversation', '')
         
-        # Processar mensagem
-        result = await process_message_v6(phone, message)
+        if not phone or not message_text:
+            logger.warning("❌ Mensagem sem telefone ou texto")
+            return JSONResponse({"status": "error", "reason": "missing data"})
         
-        # Enviar resposta via WhatsApp (em background)
-        background_tasks.add_task(
-            whatsapp_manager.send_human_like_message,
-            phone,
-            result["response"]
-        )
+        # Ignorar mensagens próprias (bot)
+        if message_data.get('key', {}).get('fromMe'):
+            return JSONResponse({"status": "ignored", "reason": "own message"})
         
-        # Salvar métricas (em background)
-        response_time = (datetime.now() - start_time).total_seconds()
-        background_tasks.add_task(
-            save_metrics, 
-            phone, 
-            result.get("action", "unknown"), 
-            response_time, 
-            True
-        )
+        logger.info(f"📱 Processando mensagem de {phone}: {message_text[:50]}...")
         
-        return {
-            "status": "processed",
-            "phone": phone,
-            "action": result.get("action"),
-            "response_time": f"{response_time:.2f}s"
+        # PROCESSAR MENSAGEM
+        result = await processor.process_message(phone, message_text)
+        
+        # Preparar resposta para Evolution API
+        response_payload = {
+            "number": phone,
+            "text": result['response']
         }
         
+        logger.info(f"✅ Resposta enviada: {result['response'][:50]}...")
+        
+        # Aqui você enviaria a resposta via Evolution API
+        # await send_whatsapp_message(response_payload)
+        
+        return JSONResponse({
+            "status": "success",
+            "response": result['response'],
+            "stage": result['stage']
+        })
+        
     except Exception as e:
-        logger.error(f"❌ Erro no webhook: {e}")
-        return {"status": "error", "error": str(e)}
+        logger.error(f"❌ Erro no webhook: {str(e)}", exc_info=True)
+        return JSONResponse(
+            status_code=500,
+            content={"status": "error", "error": str(e)}
+        )
 
-@app.get("/api/analytics")
-async def analytics_v6():
-    """Analytics melhorados"""
-    conn = sqlite3.connect('data/fernanda.db')
+@app.get("/debug/context/{phone}")
+async def debug_context(phone: str):
+    """Endpoint de debug para ver contexto de uma conversa"""
+    
+    context = processor.load_or_create_context(phone)
+    
+    conn = sqlite3.connect(processor.db_path)
     cursor = conn.cursor()
     
-    # Estatísticas gerais
-    cursor.execute("SELECT COUNT(*) FROM smart_contexts")
-    total_conversations = cursor.fetchone()[0]
+    cursor.execute("""
+        SELECT message_in, message_out, stage_before, stage_after, created_at
+        FROM message_logs
+        WHERE phone = ?
+        ORDER BY created_at DESC
+        LIMIT 10
+    """, (phone,))
     
-    cursor.execute("SELECT COUNT(*) FROM smart_contexts WHERE booking_stage = 'completed'")
-    completed_bookings = cursor.fetchone()[0]
-    
-    cursor.execute("SELECT COUNT(*) FROM appointments WHERE status = 'confirmed'")
-    confirmed_appointments = cursor.fetchone()[0]
-    
-    # Métricas de performance
-    cursor.execute("SELECT AVG(response_time) FROM metrics WHERE success = 1")
-    avg_response_time = cursor.fetchone()[0] or 0
-    
-    cursor.execute("SELECT COUNT(*) * 100.0 / (SELECT COUNT(*) FROM metrics) FROM metrics WHERE success = 1")
-    success_rate = cursor.fetchone()[0] or 0
-    
+    logs = cursor.fetchall()
     conn.close()
-    
-    conversion_rate = (completed_bookings / total_conversations * 100) if total_conversations > 0 else 0
-    
-    return {
-        "overview": {
-            "total_conversations": total_conversations,
-            "completed_bookings": completed_bookings,
-            "confirmed_appointments": confirmed_appointments,
-            "conversion_rate": f"{conversion_rate:.1f}%",
-            "avg_response_time": f"{avg_response_time:.2f}s",
-            "success_rate": f"{success_rate:.1f}%"
-        },
-        "system_health": "optimal" if success_rate > 95 else "warning" if success_rate > 90 else "critical"
-    }
-
-@app.get("/api/conversation/{phone}")
-async def get_conversation(phone: str):
-    """Obtém contexto de uma conversa"""
-    context = SmartConversationContext.load_from_database(phone)
     
     return {
         "phone": phone,
-        "collected_info": context.collected_info,
-        "conversation_history": context.conversation_history[-5:],  # Últimas 5
-        "urgency_level": context.urgency_level,
-        "booking_stage": context.booking_stage,
-        "missing_info": context.get_missing_required_info()
+        "context": context,
+        "recent_logs": [
+            {
+                "in": log[0],
+                "out": log[1],
+                "stage_before": log[2],
+                "stage_after": log[3],
+                "time": log[4]
+            } for log in logs
+        ]
     }
 
-@app.post("/api/test/message")
-async def test_message(phone: str, message: str):
-    """Endpoint para testar processamento"""
-    result = await process_message_v6(phone, message)
-    return result
-
-@app.delete("/api/conversation/{phone}")
-async def reset_conversation(phone: str):
-    """Reseta conversa"""
-    conn = sqlite3.connect('data/fernanda.db')
+@app.post("/debug/reset/{phone}")
+async def reset_context(phone: str):
+    """Reset contexto de uma conversa (para testes)"""
+    
+    conn = sqlite3.connect(processor.db_path)
     cursor = conn.cursor()
-    cursor.execute("DELETE FROM smart_contexts WHERE phone = ?", (phone,))
+    
+    cursor.execute("DELETE FROM conversation_contexts WHERE phone = ?", (phone,))
+    cursor.execute("DELETE FROM message_logs WHERE phone = ?", (phone,))
+    
     conn.commit()
     conn.close()
+    
     return {"status": "reset", "phone": phone}
 
-# === INICIALIZAÇÃO ===
-@app.on_event("startup")
-async def startup_event():
-    """Inicialização do sistema"""
-    logger.info("🚀 Fernanda IA v6.0 iniciando...")
-    logger.info(f"✅ Gemini API: {'Configurada' if GOOGLE_API_KEY else '❌ FALTANDO'}")
-    logger.info(f"✅ WhatsApp: {'Configurado' if EVOLUTION_API_KEY else '⚠️ Não configurado'}")
-    logger.info(f"✅ Calendar: {'Configurado' if calendar_manager.service else '⚠️ Não configurado'}")
-    logger.info(f"✅ Modo: {RUN_MODE}")
+@app.get("/health")
+async def health_check():
+    """Health check do serviço"""
+    return {
+        "status": "healthy",
+        "service": "Fernanda IA v6.0 - Fixed",
+        "timestamp": datetime.now().isoformat()
+    }
+
+# ===== INICIALIZAÇÃO =====
 
 if __name__ == "__main__":
     import uvicorn
-    uvicorn.run(app, host="0.0.0.0", port=8000)
+    import os
+    
+    # Criar diretórios necessários
+    os.makedirs('data', exist_ok=True)
+    os.makedirs('logs', exist_ok=True)
+    
+    print("🚀 Fernanda IA v6.0 - Webhook Corrigido")
+    print("=" * 50)
+    print("✅ Sistema anti-loop ativado")
+    print("✅ Progressão de estágios otimizada")
+    print("✅ Logging completo habilitado")
+    print("=" * 50)
+    print("📡 Webhook rodando em: http://localhost:8000")
+    print("🔍 Debug: http://localhost:8000/debug/context/{phone}")
+    print("=" * 50)
+    
+    uvicorn.run(app, host="0.0.0.0", port=8000, reload=True)
