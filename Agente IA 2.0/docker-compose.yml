@@ -1,22 +1,44 @@
+version: '3.8'
+
 services:
-  
   backend:
     container_name: fernanda-backend
     build: .
     restart: always
     env_file:
       - .env
+    environment:
+      - PYTHONPATH=/app
+      - RUN_MODE=${RUN_MODE:-dev}
+    volumes:
+      - ./data:/app/data
+      - ./clinica_config.json:/app/clinica_config.json
+      - ./knowledge_base.csv:/app/knowledge_base.csv
+      - ./credentials.json:/app/credentials.json
+      - ./prompt_fernanda.md:/app/prompt_fernanda.md
     expose:
       - "8000"
-    command: uvicorn app.fernanda_backend:app --host 0.0.0.0 --port 8000
+    command: uvicorn app.fernanda_backend:app --host 0.0.0.0 --port 8000 --reload
+    networks:
+      - fernanda-network
+
   nginx:
     image: nginx:alpine
     container_name: fernanda-nginx
     depends_on:
       - backend
     volumes:
-      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro  # ARQUIVO -> ARQUIVO
-      - ./web:/usr/share/nginx/html:ro               # PASTA  -> PASTA
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./web:/usr/share/nginx/html:ro
     ports:
       - "80:80"
     restart: unless-stopped
+    networks:
+      - fernanda-network
+
+networks:
+  fernanda-network:
+    driver: bridge
+
+volumes:
+  fernanda-data:
