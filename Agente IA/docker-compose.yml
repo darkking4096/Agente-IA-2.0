@@ -1,0 +1,117 @@
+version: '3.8'
+
+services:
+  # ===== POSTGRESQL (para Evolution) =====
+  postgres:
+    image: postgres:15
+    container_name: fernanda_postgres
+    restart: always
+    environment:
+      POSTGRES_USER: "evo_user"
+      POSTGRES_PASSWORD: "evo_pass"
+      POSTGRES_DB: "evo_db"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U evo_user -d evo_db"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks:
+      - fernanda_network
+
+  # ===== EVOLUTION API (WhatsApp) =====
+  evolution:
+    image: evoapicloud/evolution-api:v2.3.1
+    container_name: fernanda_evolution
+    restart: always
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "8080:8080"
+    environment:
+      # Auth
+      AUTHENTICATION_API_KEY: FERNANDA_SUPER_SECRET_KEY_123456
+      
+      # Database
+      DATABASE_PROVIDER: "postgresql"
+      DATABASE_CONNECTION_URI: "postgresql://evo_user:evo_pass@postgres:5432/evo_db?schema=public"
+      DATABASE_CONNECTION_CLIENT_NAME: "fernanda"
+      
+      # Server
+      SERVER_PORT: "8080"
+      SERVER_URL: "http://localhost:8080"
+      CORS_ORIGIN: "*"
+      CORS_METHODS: "GET,POST,PUT,DELETE"
+      CORS_CREDENTIALS: "true"
+      
+      # WhatsApp
+      CONFIG_SESSION_PHONE_CLIENT: "WhatsApp"
+      CONFIG_SESSION_PHONE_NAME: "Chrome"
+      QRCODE_LIMIT: "5"
+      DEL_INSTANCE: "false"
+      
+      # Webhook Global
+      WEBHOOK_GLOBAL_URL: "http://nginx/webhook/evolution"
+      WEBHOOK_GLOBAL_ENABLED: "true"
+      WEBHOOK_GLOBAL_WEBHOOK_BY_EVENTS: "true"
+    volumes:
+      - evolution_instances:/evolution/instances
+      - evolution_store:/evolution/store
+    networks:
+      - fernanda_network
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+    
+  # ===== BACKEND FERNANDA IA =====
+  backend:
+    container_name: fernanda_backend
+    build:
+      context: ./Agente IA 2.0
+      dockerfile: Dockerfile
+    restart: always
+    depends_on:
+      - evolution
+    env_file:
+      - ./Agente IA 2.0/.env
+    environment:
+      - PYTHONPATH=/app
+      - PYTHONUNBUFFERED=1
+      - RUN_MODE=${RUN_MODE:-dev}
+      - EVOLUTION_BASE_URL=http://evolution:8080
+    volumes:
+      - ./Agente IA 2.0/data:/app/data
+      - ./Agente IA 2.0/logs:/app/logs
+      - ./Agente IA 2.0/clinica_config.json:/app/clinica_config.json:ro
+      - ./Agente IA 2.0/knowledge_base.csv:/app/knowledge_base.csv:ro
+      - ./Agente IA 2.0/credentials.json:/app/credentials.json:ro
+      - ./Agente IA 2.0/prompt_fernanda.md:/app/prompt_fernanda.md:ro
+      - ./Agente IA 2.0/app:/app/app
+      - ./Agente IA 2.0/core:/app/core
+    command: uvicorn app.fernanda_backend:app --host 0.0.0.0 --port 8000 --reload
+    networks:
+      - fernanda_network
+
+  # ===== NGINX (Proxy Reverso) =====
+  nginx:
+    image: nginx:alpine
+    container_name: fernanda_nginx
+    depends_on:
+      - backend
+    volumes:
+      - ./Agente IA 2.0/nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./Agente IA 2.0/web:/usr/share/nginx/html:ro
+    ports:
+      - "80:80"
+    restart: unless-stopped
+    networks:
+      - fernanda_network
+
+networks:
+  fernanda_network:
+    driver: bridge
+
+volumes:
+  postgres_data:
+  evolution_instances:
+  evolution_store:
